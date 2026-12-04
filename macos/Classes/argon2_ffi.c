@@ -53,6 +53,8 @@ char *b64_encode(const unsigned char *in, size_t len) {
 
     elen = b64_encoded_size(len);
     out = malloc(elen + 1);
+    if (out == NULL)
+        return NULL;
     out[elen] = '\0';
 
     for (i = 0, j = 0; i < len; i += 3, j += 4) {
@@ -106,12 +108,27 @@ void debugBytes(uint8_t *bytes, int length) {
     }
 }
 
+/*
+ * Computes a raw Argon2 hash and returns it base64 encoded (malloc'd, caller frees).
+ *   type:    0 = Argon2d, 1 = Argon2i, 2 = Argon2id
+ *   version: 0x10 (v1.0) or 0x13 (v1.3)
+ * Returns NULL on invalid arguments or on failure.
+ */
 ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt, uint32_t saltlen,
                      uint32_t m_cost,
                      uint32_t t_cost /* iterations*/, uint32_t parallelism,
                      uint32_t hashlen,
                      uint8_t type, int32_t version) {
-    uint8_t *hash1 = malloc(sizeof(uint8_t) * hashlen);
+    if (type > 2) {
+        return NULL;
+    }
+    if (version != 0x10 && version != 0x13) {
+        return NULL;
+    }
+    uint8_t *hash1 = calloc(hashlen, sizeof(uint8_t));
+    if (hash1 == NULL) {
+        return NULL;
+    }
     PRINT_DEBUG("keylen: %ld, saltlen: %ld, m_cost: %ld, t_cost: %ld, parallelism: %ld, hashlen: %ld, type: %d, version: %02x\n",
            (long)keylen, (long)saltlen, (long)m_cost, (long)t_cost, (long)parallelism, (long)hashlen, type, version);
     PRINT_DEBUG("key: ");
@@ -123,21 +140,20 @@ ARGON2_PUBLIC char *hp_argon2_hash(uint8_t *key, uint32_t keylen, uint8_t *salt,
     debugBytes(salt, saltlen);
     PRINT_DEBUG("\n");
 
-    if (type == 0) {
-        PRINT_DEBUG("argon2d\n");
-        argon2d_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
-                         saltlen,
-                         hash1, hashlen);
-    } else if (type == 1) {
-        argon2i_hash_raw(t_cost, m_cost, parallelism, key, keylen, salt,
-                         saltlen,
-                         hash1, hashlen);
+    int rc = argon2_hash(t_cost, m_cost, parallelism, key, keylen, salt, saltlen,
+                         hash1, hashlen, NULL, 0, (argon2_type)type, (uint32_t)version);
+    if (rc != ARGON2_OK) {
+        PRINT_DEBUG("argon2_hash failed: %s\n", argon2_error_message(rc));
+        memset(hash1, 0, hashlen);
+        free(hash1);
+        return NULL;
     }
 
     PRINT_DEBUG("hash: ");
     debugBytes(hash1, hashlen);
     PRINT_DEBUG("\n");
     char *b64ret = b64_encode(hash1, hashlen);
+    memset(hash1, 0, hashlen);
     free(hash1);
     return b64ret;
 }
